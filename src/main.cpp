@@ -2787,67 +2787,19 @@ void test() {
    ledBlink(0, false);
    char charBuffer[128];
    Serial.println("[DEBUG] Test Function");
+   /*
+   awsConnect(false);
+   WiFi.disconnect(true);
+   WiFi.mode(WIFI_OFF);
+   setCpuFrequencyMhz(80);
+   delay(5);
+   */
    powerSupplyDisplay(true);
    displayNoiseTest();
 
-   displayNoiseTest(200, 200, 400, 400);
+   // displayNoiseTest(200, 200, 400, 400);
    while (true) {
    }
-   //   displayNoiseTest();
-
-   debugCheck();
-   while (true) {
-      Serial.printf("Start Voltage: %d mV\n", systemData.vddValue);
-      delay(5000);
-   }
-
-   sprintf(charBuffer, "Voltage: %d mV", systemData.vddValue);
-   powerSupplyDisplay(true);
-   delay(100);
-
-   displaySetText(charBuffer, false, true);
-
-   // displaySetQrPartial();
-   // displayPartialTest(false);
-   bool quickref = true;
-   int zufallszahl = random(2, 16);
-   while (true) {
-      delay(5000);
-   }
-   getImageUrl(false);
-   String fileName = "tmp.gz";
-   int dlSuccess = loadImageFromWeb(DL_URL, fileName);
-   setImageFromFS(fileName);
-
-   while (true) {
-      delay(5000);
-   }
-   /*
-      displayOtaScreen();
-      delay(2000);
-   displaySetText("test", false, quickref);
-   delay(2000);
-   displayNoPicture();
-   delay(2000);
-   displayWifiActivate(false);
-   delay(2000);
-   displayTurnOn();
-   delay(2000);
-   displayWifiActivate(true);
-
-   delay(2000);
-   displaySetText("test black", true, quickref);
-   delay(2000);
-   displaySetBlankTest(zufallszahl, true);
-   setImageFromFS("cover.bmp");
-
-   while (true) {
-      float temperature = temperatureRead();
-      Serial.printf("Temp onBoard = %.2f °C\n", temperature);
-      systemData.vddValue = readVDD(false);
-      Serial.printf("VDD: %d mV\n", systemData.vddValue);
-      delay(5000);
-   };*/
 
    while (true) {
       float temperature = temperatureRead();
@@ -2857,34 +2809,7 @@ void test() {
       delay(5000);
    };
 
-   displaySetQuickRefresh(true);
-   displaySetRotation(0);
-
-   setImageFromFS("tmp.gz");
-
-   while (true) {
-      delay(5000);
-   }
-
-   delay(10000);
-   displayOtaScreen();
-   delay(10000);
-   // WiFi.setSleep(true);
-   // WiFi.disconnect(true);
-   // setCpuFrequencyMhz(40);
-   delay(5);
-   // displaySetBlankTest(0, true);
-
-   displaySetQuickRefresh(false);
-   displayWifiActivate(false);
-   ledBlink(500, true, LED_DIM_VALUE);
-   // gotToDeepSleep(600, true, false);
-   //  displayOtaScreen();
-
    gotToDeepSleep(60, false, true);
-
-   // display.powerOff();
-   //  BleInit(CLIENT_ID, true);
 }
 
 void setup() {
