@@ -232,7 +232,7 @@ bool isBleClientConnected = false;
 
 void ledBlink(int timeout, bool on, int dimValue = 100);
 bool awsConnect(bool connect);
-bool getVersionUpdate(void);
+int getVersionUpdate(void);
 void startupCounter(int reset);
 bool resetAll(bool resetActivation, bool resetWifi);
 bool wifiConnectionLostStore(bool setNoWifi = false, bool reset = false);
@@ -257,6 +257,7 @@ void sdTest(bool doLog = false);
 bool downloadBMPToFlash(const char* url, const char* filename, bool forceDownload = false);
 wakeup_reason_t getWakeupReason();
 void rebootIntoRomBootloader();
+bool setActivatedToMem(bool isActivated);
 
 void WiFiEvent(WiFiEvent_t event) {
    if (DEBUG_FLAG)
@@ -303,7 +304,10 @@ void iotReceiveHandler(String& topic, String& payload) {
    if (DEBUG_FLAG) Serial.print("[AWS RX] Message Received: ");
    if (DEBUG_FLAG) Serial.println(payload);
    JsonDocument doc;
-   deserializeJson(doc, payload);
+   if (deserializeJson(doc, payload)) {
+      Serial.println("[AWS RX] Invalid JSON response");
+      return;
+   }
 
    if (doc["url"].is<JsonString>()) {
       Serial.println("[AWS RX] Picture URL Message");
@@ -313,10 +317,11 @@ void iotReceiveHandler(String& topic, String& payload) {
    }
 
    if (doc["ota"].is<JsonString>()) {
-      const char* otaUrlTemp = doc["ota"];
-      size_t otaUrlLength = strlen(otaUrlTemp);
-      Serial.printf("[AWS RX] OTA URL received: '%s' (%d) \n", otaUrlTemp, otaUrlLength);
+      String otaUrl = doc["ota"].as<String>();
+      size_t otaUrlLength = otaUrl.length();
+      Serial.printf("[AWS RX] OTA URL received: '%s' (%d) \n", otaUrl.c_str(), otaUrlLength);
       if (otaUrlLength > 5) {
+         bool wasActivated = getActivatedFromMem();
          displaySetQuickRefresh(true);
          ledBlink(2000, true);
          Serial.println("[OTA] OTA via MQTT Started.....");
@@ -324,19 +329,37 @@ void iotReceiveHandler(String& topic, String& payload) {
          resetAll(false, false);
          waitDisplayComplete(false);
          powerSupplyDisplay(false);
-         if (strstr(otaUrlTemp, ".json") != nullptr) {
+         myEsp32FOTA.getHTTPCLient()->end();
+         myEsp32FOTA.getHTTPCLient()->setReuse(false);
+         bool ok = false;
+         if (otaUrl.indexOf(".json") != -1) {
             Serial.println("[OTA] Processing Manifest JSON...");
-            myEsp32FOTA.setManifestURL(otaUrlTemp);
-            bool ok = myEsp32FOTA.forceUpdate(false);
+            myEsp32FOTA.setManifestURL(otaUrl.c_str());
+            ok = myEsp32FOTA.forceUpdate(false);
+            if (!ok) {
+               Serial.println("[OTA] Manifest forceUpdate failed, retrying...");
+               myEsp32FOTA.getHTTPCLient()->end();
+               delay(1000);
+               ok = myEsp32FOTA.forceUpdate(false);
+            }
             if (!ok) {
                Serial.println("[OTA] ERROR: Manifest forceUpdate failed!");
             }
          } else {
             Serial.println("[OTA] Processing direct binary URL...");
-            bool ok = myEsp32FOTA.forceUpdate(otaUrlTemp, false);
+            ok = myEsp32FOTA.forceUpdate(otaUrl.c_str(), false);
+            if (!ok) {
+               Serial.println("[OTA] Binary forceUpdate failed, retrying...");
+               myEsp32FOTA.getHTTPCLient()->end();
+               delay(1000);
+               ok = myEsp32FOTA.forceUpdate(otaUrl.c_str(), false);
+            }
             if (!ok) {
                Serial.println("[OTA] ERROR: Binary forceUpdate failed!");
             }
+         }
+         if (!ok && wasActivated) {
+            setActivatedToMem(true);
          }
          delay(2000);
       }
@@ -1495,31 +1518,33 @@ int loadImageFromWeb(String url, String fileName) {
    return -1;
 }
 
-bool getVersionUpdate(void) {
-   bool isUpdate = false;
+// Returns 1 if update available, 0 if no update needed, -1 on timeout/error
+int getVersionUpdate(void) {
+   uint32_t started = millis();
+   while (!isNewVersion && (uint32_t)(millis() - started) < 5000) {
+      if (!client.connected() || !client.loop()) {
+         if (isNewVersion) break;
+         return -1;
+      }
+      if (!isNewVersion) delay(50);
+   }
    if (!isNewVersion) {
-      int counter = 0;
-      while (counter < 50 && !isNewVersion) {
-         delay(100);
-      }
+      return -1;
    }
-   if (isNewVersion) {
-      isNewVersion = false;
-      int oldVersion = readIntFromFlash(150);
-      Serial.print("[MAIN] Flash File Version (OLD|NEW): ");
-      Serial.print(oldVersion);
-      Serial.print(" | ");
-      Serial.println(newVersionSave);
+   isNewVersion = false;
+   int oldVersion = readIntFromFlash(150);
+   Serial.print("[MAIN] Flash File Version (OLD|NEW): ");
+   Serial.print(oldVersion);
+   Serial.print(" | ");
+   Serial.println(newVersionSave);
 
-      if (newVersionSave > oldVersion) {
-         Serial.println("[MAIN] Device will update Image");
-         isUpdate = true;
-      } else {
-         Serial.println("[MAIN] No new Image Version");
-         isUpdate = false;
-      }
+   if (newVersionSave > oldVersion) {
+      Serial.println("[MAIN] Device will update Image");
+      return 1;
+   } else {
+      Serial.println("[MAIN] No new Image Version");
+      return 0;
    }
-   return isUpdate;
 }
 
 String setLeadingZero(String input) {
@@ -1568,15 +1593,18 @@ bool awsConnect(bool connect) {
       if (DEBUG_FLAG) Serial.println("[AWS] is still connected...");
       return true;
    }
-   while (WiFi.status() != WL_CONNECTED) {
-      counter++;
-      WiFi.disconnect(true);
+   if (WiFi.status() != WL_CONNECTED) {
+      WiFi.mode(WIFI_STA);
+      WiFi.disconnect(false);
       WiFi.begin(wifiSettings.ssid.c_str(), wifiSettings.pss.c_str());
-      delay(1500);
-      Serial.print(".");
-      if (counter > 10) {
-         Serial.println("[AWS] Not connecting - NO WIFI");
-         return false;
+      while (WiFi.status() != WL_CONNECTED) {
+         counter++;
+         delay(500);
+         Serial.print(".");
+         if (counter >= 30) {
+            Serial.println("[AWS] Not connecting - NO WIFI");
+            return false;
+         }
       }
    }
 
@@ -2045,6 +2073,7 @@ void gotToDeepSleep(int wakeuptimeout, bool showScreen, bool motionWake) {
    // previousWakeup = currentTime;  // this is important for next wakeup calculation, do not delete it.
    waitDisplayComplete(false);
    if (wakeuptimeout <= 0 && showScreen) {
+      if (powerSupplyDisplay(true)) delay(100);
       displayTurnOn();  // Ich schlafe screen
       waitDisplayComplete(true);
    }
@@ -2758,60 +2787,19 @@ void test() {
    ledBlink(0, false);
    char charBuffer[128];
    Serial.println("[DEBUG] Test Function");
-
-   debugCheck();
-   while (true) {
-      Serial.printf("Start Voltage: %d mV\n", systemData.vddValue);
-      delay(5000);
-   }
-
-   sprintf(charBuffer, "Voltage: %d mV", systemData.vddValue);
-   powerSupplyDisplay(true);
-   delay(100);
-
-   displaySetText(charBuffer, false, true);
-
-   // displaySetQrPartial();
-   // displayPartialTest(false);
-   bool quickref = true;
-   int zufallszahl = random(2, 16);
-   while (true) {
-      delay(5000);
-   }
-   getImageUrl(false);
-   String fileName = "tmp.gz";
-   int dlSuccess = loadImageFromWeb(DL_URL, fileName);
-   setImageFromFS(fileName);
-
-   while (true) {
-      delay(5000);
-   }
    /*
-      displayOtaScreen();
-      delay(2000);
-   displaySetText("test", false, quickref);
-   delay(2000);
-   displayNoPicture();
-   delay(2000);
-   displayWifiActivate(false);
-   delay(2000);
-   displayTurnOn();
-   delay(2000);
-   displayWifiActivate(true);
+   awsConnect(false);
+   WiFi.disconnect(true);
+   WiFi.mode(WIFI_OFF);
+   setCpuFrequencyMhz(80);
+   delay(5);
+   */
+   powerSupplyDisplay(true);
+   displayNoiseTest();
 
-   delay(2000);
-   displaySetText("test black", true, quickref);
-   delay(2000);
-   displaySetBlankTest(zufallszahl, true);
-   setImageFromFS("cover.bmp");
-
+   // displayNoiseTest(200, 200, 400, 400);
    while (true) {
-      float temperature = temperatureRead();
-      Serial.printf("Temp onBoard = %.2f °C\n", temperature);
-      systemData.vddValue = readVDD(false);
-      Serial.printf("VDD: %d mV\n", systemData.vddValue);
-      delay(5000);
-   };*/
+   }
 
    while (true) {
       float temperature = temperatureRead();
@@ -2821,34 +2809,7 @@ void test() {
       delay(5000);
    };
 
-   displaySetQuickRefresh(true);
-   displaySetRotation(0);
-
-   setImageFromFS("tmp.gz");
-
-   while (true) {
-      delay(5000);
-   }
-
-   delay(10000);
-   displayOtaScreen();
-   delay(10000);
-   // WiFi.setSleep(true);
-   // WiFi.disconnect(true);
-   // setCpuFrequencyMhz(40);
-   delay(5);
-   // displaySetBlankTest(0, true);
-
-   displaySetQuickRefresh(false);
-   displayWifiActivate(false);
-   ledBlink(500, true, LED_DIM_VALUE);
-   // gotToDeepSleep(600, true, false);
-   //  displayOtaScreen();
-
    gotToDeepSleep(60, false, true);
-
-   // display.powerOff();
-   //  BleInit(CLIENT_ID, true);
 }
 
 void setup() {
@@ -2907,9 +2868,21 @@ void setup() {
    displaySetOverlayOption(VERSION, true);
    displaySetOverlayOption(BATTERY_INFO, true);
    displaySetOverlayOption(WIFI_SIGNAL, true);
-   myEsp32FOTA.setManifestURL(OTA_URL_DEV);
+   {
+      FOTAConfig_t fotaCfg = myEsp32FOTA.getConfig();
+      fotaCfg.name = (char*)"esp32-fota-http";
+      fotaCfg.manifest_url = (char*)OTA_URL_DEV;
+      fotaCfg.allow_reuse = false;
+      myEsp32FOTA.setConfig(fotaCfg);
+   }
 #else
-   myEsp32FOTA.setManifestURL(OTA_URL);
+   {
+      FOTAConfig_t fotaCfg = myEsp32FOTA.getConfig();
+      fotaCfg.name = (char*)"esp32-fota-http";
+      fotaCfg.manifest_url = (char*)OTA_URL;
+      fotaCfg.allow_reuse = false;
+      myEsp32FOTA.setConfig(fotaCfg);
+   }
 #endif
    displaySetOverlayOption(DEVICE_INFO_STRING, true);
    char firmwareVersion[] = SOFTWARE_VERSION;
@@ -3061,9 +3034,14 @@ void setup() {
 
    // TODO: Force Update after wifi screen if just one connection loss and then back
    // Set EEPROM on wifi screen and read here. If true and picture version is not 0 then update
-   bool isUpdate = getVersionUpdate();
-   // if (DEBUG_FLAG) isUpdate = true;  // TODO: remove in production, only for testing
-   if (!isUpdate) {
+   int versionResult = getVersionUpdate();
+   // if (DEBUG_FLAG) versionResult = 1;  // TODO: remove in production, only for testing
+   if (versionResult < 0) {
+      Serial.println("[MAIN] Version check failed/timeout - retry at next wakeup");
+      gotToDeepSleep(settings.timeout > 0 ? systemData.sleepPrediction : DEFAULT_SLEEP, false, true);
+      return;
+   }
+   if (versionResult == 0) {
       if (newVersionSave <= 0) {
          if (readIntFromFlash(150) <= 0) {
             if (powerSupplyDisplay(true)) delay(100);
@@ -3111,9 +3089,17 @@ void loop() {
          int dlSuccess = loadImageFromWeb(DL_URL, fileName);
          if (DEBUG_FLAG) setUpdateState("download_ok");  // also connects aws
          Serial.println("[DL] Done");
-         WiFi.setSleep(true);
          waitDisplayComplete(false);
          if (dlSuccess == 0) {
+            // Reduce peak battery load during display refresh: shut down WiFi/AWS/LED and lower CPU clock
+            awsConnect(false);
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+            ledBlink(0, false);
+            setCpuFrequencyMhz(80);
+            tickerFailsave.detach();
+            tickerFailsave.once_ms(FAILSAVE_TIMER * 1000, timeoutFailsave, 0);
+
             for (int i = 0; i < 5; i++) {
                accUpdateOrient();
                checkOrientationInBackground(systemData.deviceOrientation, true);
@@ -3131,6 +3117,19 @@ void loop() {
                } else {
                   break;
                }
+            }
+
+            // Restore CPU clock and reconnect WiFi for AWS status update
+            setCpuFrequencyMhz(160);
+            WiFi.mode(WIFI_STA);
+            WiFi.begin(wifiSettings.ssid.c_str(), wifiSettings.pss.c_str());
+            int wifiWait = 0;
+            while (WiFi.status() != WL_CONNECTED && wifiWait < 150) {
+               delay(100);
+               wifiWait++;
+            }
+            if (WiFi.status() != WL_CONNECTED) {
+               Serial.println("[NETWORK] WiFi reconnect after EPD refresh timed out (15s)");
             }
          }
          Serial.println("[EPD] Set Image Done");
