@@ -2734,6 +2734,7 @@ bool powerSupplyDisplay(bool enable) {
       pinMode(DISP_POWER, INPUT);
       digitalWrite(DISP_POWER, LOW);
       systemData.displayPowerOn = false;
+      systemData.sdIsInit = false;
    }
    if (tempState != systemData.displayPowerOn) {
       if (enable) {
@@ -2787,6 +2788,8 @@ void test() {
    ledBlink(0, false);
    char charBuffer[128];
    Serial.println("[DEBUG] Test Function");
+   powerSupplyDisplay(true);
+   setImageFromFS("tmp.gz");
    /*
    awsConnect(false);
    WiFi.disconnect(true);
@@ -2794,8 +2797,7 @@ void test() {
    setCpuFrequencyMhz(80);
    delay(5);
    */
-   powerSupplyDisplay(true);
-   displayNoiseTest();
+   // displayNoiseTest();
 
    // displayNoiseTest(200, 200, 400, 400);
    while (true) {
@@ -2901,9 +2903,7 @@ void setup() {
    WiFi.onEvent(WiFiEvent);
    SPI.begin(SCK_PIN, MISO_PIN, MOSI_PIN);              // SCK(), MISO(),MOSI(), SS()
    SerialFlash.begin(CS_FLASH_PIN, DISPLAY_SPI_SPEED);  // proceed even if begin() fails
-   powerSupplyDisplay(true);
    initEpaperDisplay(SPI);
-   powerSupplyDisplay(false);
 
    setDeviceUid();
    setDisplayData(CLIENT_ID, systemData.vddValue);
@@ -3044,8 +3044,8 @@ void setup() {
    if (versionResult == 0) {
       if (newVersionSave <= 0) {
          if (readIntFromFlash(150) <= 0) {
-            if (powerSupplyDisplay(true)) delay(100);
             if (DEBUG_FLAG) setUpdateState("update_checked_nopicture");
+            if (powerSupplyDisplay(true)) delay(100);
             displayNoPicture();
             writeIntToFlash(1, 150);  // set version to 1 to prevent reloads
          }
@@ -3062,7 +3062,7 @@ void setup() {
          gotToDeepSleep(DEFAULT_SLEEP);
       }
    }
-   powerSupplyDisplay(true);
+   if (powerSupplyDisplay(true)) delay(100);
 
    if (SPIFFS.usedBytes() > 10000) {
       Serial.println("[MEM] SPIFFS seems to full ...");
